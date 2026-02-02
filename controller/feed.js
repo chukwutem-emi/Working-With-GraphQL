@@ -1,0 +1,153 @@
+const {validationResult} = require("express-validator");
+const fs = require("fs");
+const path = require("path");
+const io = require("../socket");
+
+const Post = require("../models/post");
+const User = require("../models/user");
+
+exports.getPosts = async (req, res, next) => {    
+    const currentPage = req.query.page || 1;
+    const perPage = 2;
+    try {
+        const totalItems = await Post.find().countDocuments();
+        const posts = await (await Post.find().populate("create")).sort({createdAt: -1}).skip((currentPage - 1) * perPage).limit(perPage);
+
+        return res.status(200).json({message: "Fetched posts Successfully.", post: posts, totalItems: totalItems});
+    } catch (err) {
+        if (!err.statusCode) {
+            err.statusCode = 500;
+        }
+        next(err);
+    }
+};
+
+exports.createPost = async (req, res, next) => {
+    const validationError = validationResult(req);
+    if (!validationError.isEmpty()) {
+        return res.status(422).json({message: "Validation failed, entered data is incorrect."});
+    }
+    const title = req.body.title;
+    const content = req.body.content;
+    const imageUrl = req.file.filename;
+    let creator;
+    if (!req.file) {
+        return res.status(400).json({message: "No image provided."})
+    }
+    const post = new Post({
+        title: title,
+        content: content,
+        imageUrl: imageUrl,
+        creator: req.userId
+    })
+    try {
+        await post.save();
+        const user = await User.findById(req.userId);
+        creator = user;
+        user.posts.push(post);
+        await user.save();
+
+        // sending message to all connected client;
+
+        io.getIO().emit("posts", {action: "create", post: {...post._doc, creator: {_id: req.userId, name: user.name}}});
+
+        return res.status(201).json({message: "Post created successfully!", post: post, creator: {_id: creator._id, name: creator.name}});
+    } catch (err) {
+        if (!err.statusCode) {
+            err.statusCode = 500;
+        }
+        next(err);
+    };
+};
+
+exports.getPost = async (req, res, next) => {
+    const postId = req.params.postId;
+    try {
+        const post = await Post.findById(postId);
+        console.log(post);
+        if (!post) {
+            return res.status(404).json({message: "Could not find post."});
+        }
+    } catch (err) {
+        if (!err.statusCode) {
+            err.statusCode = 500;
+        }
+        next(err);
+    };
+};
+
+exports.updatePost = async (req, res, next) => {
+    const validationError = validationResult(req);
+    if (!validationError.isEmpty()) {
+        return res.status(422).json({message: "Validation failed, entered data is incorrect."});
+    }
+    const postId = req.params.postId;
+    const title = req.body.title;
+    const content = req.body.content;
+    let imageUrl = req.body.image;
+    if (req.file) {
+        imageUrl = req.file.filename;
+    };
+    if (!imageUrl) {
+        return res.status(400).json({message: "No file picked"})
+    };
+    try {
+        const post = await Post.findById(postId).populate("creator");
+        if (!post) {
+           return res.status(404).json({message: "Could not find post."}); 
+        }
+        if (post.creator._id.toString() !== req.userId) {
+            return res.status(401).json({message: "Not authorized"});
+        }
+        if (imageUrl !== post.imageUrl) {
+            clearImage(post.imageUrl);
+        }
+        post.title = title;
+        post.content = content;
+        const result = await post.save();
+
+        io.getIO().emit("posts", {action: "update", post: result});
+
+        return res.status(200).json({message: "Post updated", post: result});
+    } catch (err) {
+        if (!err.statusCode) {
+            err.statusCode = 500;
+        }
+        next(err);
+    };
+}
+
+exports.deletePost = async (req, res, next) => {
+    const postId = req.params.postId;
+    try {
+        const post = await Post.findById(postId);
+        if (!post) {
+            return res.status(404).json({message: "Could not find post."});
+        }
+        if (post.creator.toString() !== req.userId) {
+            return res.status(401).json({message: "Not authorized"});
+        }
+        clearImage(post.imageUrl);
+        await Post.findByIdAndDelete(postId);
+        const user = await User.findById(req.userId);
+        user.posts.pull(postId);
+        await user.save();
+
+        io.getIO().emit("posts", {action: "delete", post: postId});
+        
+        return res.status(200).json({message: "Deleting of post was successful."});   
+
+    } catch (err) {
+        if (!err.statusCode) {
+            err.statusCode = 500;
+        }
+        next(err);
+    }
+}
+
+const clearImage = (filename) => {
+    const fullPath = path.join(__dirname, "..", "images", filename);
+    fs.unlink(fullPath, (err) => {
+        console.log(err);
+    })
+}
