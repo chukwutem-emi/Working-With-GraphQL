@@ -1,12 +1,14 @@
 const express = require("express");
-const feedRoutes = require("./routes/feed");
-const authRoutes = require("./routes/auth");
 const path = require("path");
-const fs = require("fs");
 const bodyParser = require("body-parser");
 const mongoose = require("mongoose");
 const {v4: uuIdv4} = require("uuid");
 const multer = require("multer");
+const {graphqlHTTP} = require("express-graphql");
+const graphqlSchema = require("./graphql/schema");
+const graphqlResolver = require("./graphql/resolver");
+const auth = require("./middleware/auth");
+const {clearImage} = require("./utils/file");
 
 require("dotenv").config();
 
@@ -16,7 +18,7 @@ const fileStorage = multer.diskStorage({
         cb(null, "images");
     },
     filename: (req, file, cb) => {
-        cb(null, uuIdv4 + "-" +  file.originalname);
+        cb(null, uuIdv4() + "-" +  file.originalname);
     }
 });
 
@@ -40,12 +42,41 @@ app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "OPTIONS, GET, POST, PUT, PATCH, DELETE");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    if (req.method === "OPTIONS") {
+        return res.sendStatus(200)
+    }
     next()
+});
+
+app.put("/post-image", (req, res, next) => {
+    if (!req.isAuth) {
+        throw new Error("Not authenticated!")
+    }
+    if (!reg.file) {
+        return res.status(200).json({message: "No file provided!"});
+    };
+    if (req.body.oldPath) {
+        clearImage(reg.oldpath);
+    }
+    return res.status(201).json({message: "File stored.", filePath: req.file.filename})
 })
 
-app.use("/feed", feedRoutes);
-app.use("/auth", authRoutes);
+app.use(auth);
 
+app.use("/graphql", graphqlHTTP({
+    schema: graphqlSchema,
+    rootValue: graphqlResolver,
+    graphiql: true,
+    formatError(err) {
+        if (!err.originalError) {
+            return err;
+        }
+        const data = err.originalError.data;
+        const message = err.message || "AN error occurred";
+        const code = err.originalError.code || 500;
+        return {message: message, status: code, data: data}
+    }
+}))
 app.use((error, req, res, next) => {
     console.log(error);
     const status = error.statusCode || 500;
@@ -55,11 +86,7 @@ app.use((error, req, res, next) => {
 })
 
 mongoose.connect(process.env.DATABASE_CONFIG).then((result) => {
-    const server = app.listen(8080);
-    const io = require("./socket").init(server);
-    io.on("connection", (socket) => {
-        console.log("Client connected");
-    })
+    app.listen(8080); 
 }).catch((err) => {
     console.log(err);
 })
